@@ -113,7 +113,7 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           VERSION: ${{ steps.tag.outputs.version }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_PUSH_TOKEN }}
         run: |
           set -euo pipefail
           APK="dist/Janus-$VERSION.apk"
@@ -123,7 +123,7 @@ jobs:
           if ! command -v jq >/dev/null; then apt-get update -qq && apt-get install -y -qq jq; fi
 
           # Public GitHub fork mirror (used by the Mac's "get the app" QR link).
-          : "${GITHUB_TOKEN:?Set GITHUB_TOKEN on this repository}"
+          : "${GITHUB_TOKEN:?Set GH_PUSH_TOKEN on this repository}"
           git push --force "https://x-access-token:$GITHUB_TOKEN@github.com/karan/janus-android.git" "refs/tags/$TAG"
           GH_API="https://api.github.com/repos/karan/janus-android"
           GH_AUTH="Authorization: token $GITHUB_TOKEN"
