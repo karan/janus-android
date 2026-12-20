@@ -3,11 +3,11 @@
 Janus connects your Android phone with your Mac: notifications, calls, files and photos, clipboard, the phone's
 calendar on the Mac, notes synced both ways, screen mirroring, Live Activities and more, on the same Wi-Fi or, with
 Janus Cloud, from anywhere. It also turns your phone into the remote for an Android TV. **Janus for Mac**
-([janus-mac](https://github.com/vivere-181/janus-mac)) is the other half.
+([janus-mac](https://codefloe.com/karan/janus-mac)) is the other half.
 
 Janus is named after the Roman god of doorways, who looks both ways: one app, two sides.
 
-**[Download the latest release](https://github.com/vivere-181/janus-android/releases/latest)** (an APK for phones and Android TVs).
+**[Download the latest release](https://codefloe.com/karan/janus-android/releases/latest)** (an APK for phones and Android TVs). Also mirrored to [GitHub](https://github.com/karan/janus-android/releases/latest).
 
 ## Based on KDE Connect
 
@@ -42,7 +42,7 @@ Janus is not affiliated with or endorsed by KDE. "KDE" and "KDE Connect" are tra
 
 Janus needs Android 7.0 or newer.
 
-1. On the phone (or the TV), download `Janus-<version>.apk` from [Releases](https://github.com/vivere-181/janus-android/releases) and open it.
+1. On the phone (or the TV), download `Janus-<version>.apk` from [Releases](https://codefloe.com/karan/janus-android/releases) (or the [GitHub mirror](https://github.com/karan/janus-android/releases)) and open it.
 2. Android asks once to allow installs from your browser or file manager; allow it, then tap **Install**. Android may
    warn that the app isn't from the Play Store; that's expected for an app installed from a file.
 3. Open Janus and scan the code Janus for Mac shows.
@@ -61,7 +61,7 @@ with the code's one-time key, so there's nothing to compare. Both devices need t
 
 You can also pair over Wi-Fi from either side without the QR code; then both show a verification code to compare.
 The companion messages are documented in
-[PROTOCOL.md](https://github.com/vivere-181/janus-mac/blob/main/docs/PROTOCOL.md) in the Mac repository.
+[PROTOCOL.md](https://codefloe.com/karan/janus-mac/raw/branch/main/docs/PROTOCOL.md) in the Mac repository.
 
 ## Building
 
