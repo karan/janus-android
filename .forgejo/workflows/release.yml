@@ -127,6 +127,7 @@ jobs:
           : "${GITHUB_TOKEN:?Set GH_PUSH_TOKEN on this repository}"
           git push --force "https://x-access-token:$GITHUB_TOKEN@github.com/karan/janus-android.git" "refs/tags/$TAG"
           GH_API="https://api.github.com/repos/karan/janus-android"
+          GH_UPLOAD="https://uploads.github.com/repos/karan/janus-android"
           GH_AUTH="Authorization: token $GITHUB_TOKEN"
           OLD=$(curl -sS -H "$GH_AUTH" "$GH_API/releases/tags/$TAG" | jq -r '.id // empty' || true)
           if [ -n "$OLD" ]; then curl -fsS -X DELETE -H "$GH_AUTH" "$GH_API/releases/$OLD" >/dev/null; fi
@@ -136,13 +137,13 @@ jobs:
           ID=$(printf '%s' "$REL" | jq -r .id)
           for f in "$APK" "$SUMS"; do
             curl -fsS -X POST -H "$GH_AUTH" -H 'Content-Type: application/octet-stream' \
-              --data-binary "@$f" "$GH_API/releases/$ID/assets?name=$(basename "$f")" >/dev/null
+              --data-binary "@$f" "$GH_UPLOAD/releases/$ID/assets?name=$(basename "$f")" >/dev/null
           done
 
           # CodeFloe release.
           API="https://codefloe.com/api/v1/repos/karan/janus-android"
           AUTH="Authorization: token ${{ forgejo.token }}"
-          OLD=$(curl -fsS -H "$AUTH" "$API/releases/tags/$TAG" | jq -r '.id // empty' || true)
+          OLD=$(curl -sS -H "$AUTH" "$API/releases/tags/$TAG" | jq -r '.id // empty' || true)
           if [ -n "$OLD" ]; then curl -fsS -X DELETE -H "$AUTH" "$API/releases/$OLD" >/dev/null; fi
           REL=$(jq -nc --arg t "$TAG" --arg n "Janus $VERSION" --arg b "$NOTES" \
             '{tag_name:$t,name:$n,body:$b,draft:false,prerelease:false}' \
