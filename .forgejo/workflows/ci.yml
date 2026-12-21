@@ -16,7 +16,7 @@ jobs:
     runs-on: [ubuntu-latest, arch=amd64]
     timeout-minutes: 45
     env:
-      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g -Dkotlin.daemon.jvm.options=-Xmx1g'
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g -Dkotlin.daemon.jvm.options=-Xmx2g'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest assembleDebug
 
       - name: Upload debug APK
         continue-on-error: true

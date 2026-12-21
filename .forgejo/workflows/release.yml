@@ -19,7 +19,7 @@ jobs:
     runs-on: [ubuntu-latest, arch=amd64]
     timeout-minutes: 45
     env:
-      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g -Dkotlin.daemon.jvm.options=-Xmx1g'
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g -Dkotlin.daemon.jvm.options=-Xmx2g'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -92,7 +92,8 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest
+          ./gradlew --no-daemon --max-workers=2 assembleRelease
           APK=build/outputs/apk/release/janus-android-release.apk
           if [ ! -f "$APK" ]; then echo "missing $APK"; find build/outputs/apk -type f; exit 1; fi
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
