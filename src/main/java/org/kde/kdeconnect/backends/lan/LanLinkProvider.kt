@@ -9,7 +9,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Network
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
@@ -59,6 +63,22 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
     private val lastConnectionTimeByDeviceId = ConcurrentHashMap<String, Long>()
     private val lastConnectionTimeByIp = ConcurrentHashMap<InetAddress, Long>()
 
+    // ge.connect: while disconnected on a trusted network, wake briefly every few minutes so the other side can
+    // connect while we're awake to answer ARP. The multicast lock is only held during that short window.
+    private val wifiManager =
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    private val multicastLock = wifiManager.createMulticastLock("kdeConnectLanMulticastLock")
+    private val multicastLockGuard = Any()
+    private var multicastLockHeld = false
+
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+    private val releaseMulticastLockRunnable = Runnable { releaseMulticastLock() }
+    private val rearmRunnable = Runnable { rearm() }
+
+    @Volatile
+    private var lastPeerSeen: Long = 0
+    private val peerAddressesByDeviceId = ConcurrentHashMap<String, InetAddress>()
+
     @Volatile
     private var tcpServer: ServerSocket? = null
     @Volatile
@@ -74,9 +94,17 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
 
     override fun onConnectionLost(link: BaseLink) {
         val deviceId = link.deviceId
+        val address = (link as? LanLink)?.remoteAddress
+        if (address != null && isPrivateAddress(address)) {
+            peerAddressesByDeviceId[deviceId] = address
+        }
         // Do not let an old connection remove its replacement.
         if (visibleDevices.remove(deviceId, link)) {
+            lastPeerSeen = System.currentTimeMillis()
             super.onConnectionLost(link)
+            if (visibleDevices.isEmpty()) {
+                scheduleNextRearm(REARM_AFTER_CONNECTION_LOST_MS)
+            }
         }
     }
 
@@ -110,6 +138,15 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         if (!deviceTrusted && !TrustedNetworkHelper.isTrustedNetwork(context)) {
             Log.i("KDE/LanLinkProvider", "Ignoring identity packet because the device is not trusted and I'm not on a trusted network.")
             return null
+        }
+
+        if (deviceTrusted) {
+            val now = System.currentTimeMillis()
+            val previous = lastPeerSeen
+            lastPeerSeen = now
+            if (visibleDevices.isEmpty() && (previous == 0L || now - previous >= PEER_SEEN_WINDOW_MILLIS)) {
+                scheduleNextRearm(RECONNECT_INTERVAL_MS)
+            }
         }
 
         return Pair(identityPacket, deviceTrusted)
@@ -240,7 +277,8 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             identityPacketReceived(identityPacket, socket, ConnectionStarted.Remotely, deviceTrusted)
             socket = null // The SSL socket now owns the underlying socket, or it was rejected and closed.
         } catch (e: IOException) {
-            Log.e("LanLinkProvider", "Exception receiving incoming UDP connection", e)
+            Log.e("KDE/LanLinkProvider", "Exception receiving incoming UDP connection", e)
+            if (visibleDevices.isEmpty()) scheduleNextRearm(RETRY_AFTER_FAILED_CONNECT_MS)
         } catch (e: CertificateException) {
             Log.e("LanLinkProvider", "Exception receiving incoming UDP connection", e)
         } catch (e: JSONException) {
@@ -281,6 +319,11 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
     ) {
         val deviceId = identityPacket.getString("deviceId")
         val protocolVersion = identityPacket.getInt("protocolVersion")
+
+        val peerAddress = socket.inetAddress
+        if (peerAddress != null && isPrivateAddress(peerAddress) && deviceTrusted) {
+            peerAddressesByDeviceId[deviceId] = peerAddress
+        }
 
         if (deviceTrusted && isProtocolDowngrade(deviceId, protocolVersion)) {
             Log.w("KDE/LanLinkProvider", "Refusing to connect to a device using an older protocol version:$protocolVersion")
@@ -422,6 +465,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
 
         if (linkCreated) {
             Log.d("KDE/LanLinkProvider", "Creating a new link for device " + deviceInfo.id)
+            cancelReconnect()
             onConnectionReceived(link)
             link.startListening()
         } else {
@@ -431,6 +475,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
                 return
             }
             Log.d("KDE/LanLinkProvider", "Reusing same link for device " + deviceInfo.id)
+            cancelReconnect()
             link.reset(socket, deviceInfo)
             onDeviceInfoUpdated(deviceInfo)
         }
@@ -511,15 +556,16 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         }
     }
 
-    private fun broadcastUdpIdentityPacket(network: Network?) {
+    private fun broadcastUdpIdentityPacket(network: Network?, extraAddresses: List<InetAddress> = emptyList()) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
             Log.w("LanLinkProvider", "Will not UDP broadcast, missing ACCESS_LOCAL_NETWORK permission")
             return
         }
         ThreadHelper.execute {
+            val trusted = TrustedNetworkHelper.isTrustedNetwork(context)
             val hostList: MutableList<DeviceHost> = CustomDevicesActivity.getCustomDeviceList(context)
-            if (TrustedNetworkHelper.isTrustedNetwork(context)) {
+            if (trusted) {
                 hostList.add(DeviceHost.BROADCAST) // Default: broadcast.
             } else {
                 Log.i("LanLinkProvider", "Current network isn't trusted, not broadcasting")
@@ -532,6 +578,11 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
                 } catch (e: UnknownHostException) {
                     e.printStackTrace()
                 }
+            }
+            if (trusted) {
+                // Unicast to peers we connected to before: our kernel's ARP request both resolves their MAC and
+                // teaches them ours, so they can connect back even if their ARP entry for us is incomplete.
+                ipList.addAll(extraAddresses.filter { isPrivateAddress(it) })
             }
 
             if (ipList.isNotEmpty()) {
@@ -607,6 +658,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         }
 
         broadcastUdpIdentityPacket(null)
+        scheduleNextRearm(RECONNECT_INTERVAL_MS)
     }
 
     override fun onNetworkChange(network: Network?) {
@@ -630,11 +682,19 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             mdnsDiscovery.stopDiscovering()
             mdnsDiscovery.startDiscovering()
         }
+        if (visibleDevices.isEmpty()) {
+            scheduleNextRearm(RECONNECT_INTERVAL_MS)
+        } else {
+            cancelReconnect()
+        }
     }
 
     override fun onStop() {
         //Log.i("KDE/LanLinkProvider", "onStop");
         isStopped = true
+        reconnectHandler.removeCallbacks(rearmRunnable)
+        reconnectHandler.removeCallbacks(releaseMulticastLockRunnable)
+        releaseMulticastLock()
         synchronized(mdnsDiscovery) {
             mdnsDiscovery.stopAnnouncing()
             mdnsDiscovery.stopDiscovering()
@@ -643,6 +703,71 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         udpServer?.closeSafe()
         tcpServer = null
         udpServer = null
+    }
+
+    private fun scheduleNextRearm(delayMillis: Long) {
+        reconnectHandler.removeCallbacks(rearmRunnable)
+        if (!isStopped) {
+            reconnectHandler.postDelayed(rearmRunnable, delayMillis)
+        }
+    }
+
+    private fun cancelReconnect() {
+        reconnectHandler.removeCallbacks(rearmRunnable)
+        reconnectHandler.post(releaseMulticastLockRunnable)
+    }
+
+    private fun rearm() {
+        if (isStopped) return
+        if (visibleDevices.isNotEmpty()) {
+            releaseMulticastLock()
+            return
+        }
+        if (!TrustedNetworkHelper.isTrustedNetwork(context)) {
+            Log.i("LanLinkProvider", "Not re-arming: network is not trusted")
+            return
+        }
+        if (!shouldRearm()) {
+            Log.i("LanLinkProvider", "Not re-arming: no peer seen recently and not charging")
+            return
+        }
+
+        Log.i("LanLinkProvider", "Re-arming LAN discovery for ${WAKE_WINDOW_MILLIS}ms")
+        acquireMulticastLock()
+        val peerAddresses = peerAddressesByDeviceId.values.filter { isPrivateAddress(it) }
+        broadcastUdpIdentityPacket(null, peerAddresses)
+        reconnectHandler.removeCallbacks(releaseMulticastLockRunnable)
+        reconnectHandler.postDelayed(releaseMulticastLockRunnable, WAKE_WINDOW_MILLIS)
+        scheduleNextRearm(RECONNECT_INTERVAL_MS)
+    }
+
+    private fun shouldRearm(): Boolean {
+        if (context.getSystemService(BatteryManager::class.java)?.isCharging == true) return true
+        return System.currentTimeMillis() - lastPeerSeen < PEER_SEEN_WINDOW_MILLIS
+    }
+
+    private fun acquireMulticastLock() {
+        synchronized(multicastLockGuard) {
+            if (multicastLockHeld) return
+            multicastLockHeld = true
+            try {
+                multicastLock.acquire()
+            } catch (e: RuntimeException) {
+                Log.w("LanLinkProvider", "Couldn't acquire multicast lock", e)
+            }
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        synchronized(multicastLockGuard) {
+            if (!multicastLockHeld) return
+            multicastLockHeld = false
+            try {
+                if (multicastLock.isHeld) multicastLock.release()
+            } catch (e: RuntimeException) {
+                Log.w("LanLinkProvider", "Couldn't release multicast lock", e)
+            }
+        }
     }
 
     override val name: String
@@ -668,6 +793,13 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         private const val MAX_RATE_LIMIT_ENTRIES: Int = 255
         private const val MAX_UNPAIRED_CONNECTIONS: Int = 42
         private const val DELAY_BETWEEN_BROADCASTS: Long = 200
+
+        // ge.connect: reconnect wake window schedule (see rearm()).
+        private const val RECONNECT_INTERVAL_MS: Long = 120_000
+        private const val REARM_AFTER_CONNECTION_LOST_MS: Long = 2_000
+        private const val RETRY_AFTER_FAILED_CONNECT_MS: Long = 15_000
+        private const val WAKE_WINDOW_MILLIS: Long = 6_000
+        private const val PEER_SEEN_WINDOW_MILLIS: Long = 30 * 60_000
 
         @JvmStatic
         @Throws(IOException::class)

@@ -59,7 +59,7 @@ class MdnsDiscovery {
         }
         // ge.connect: search for a while, then stop. The multicast lock keeps Wi-Fi from filtering multicast
         // in power save, so holding it forever costs battery. Discovery restarts on network changes and
-        // refreshes, and the computer still finds us through our announcement and its own broadcasts.
+        // refreshes; while disconnected, LanLinkProvider re-arms its own short broadcast window periodically.
         stopHandler.removeCallbacks(stopAfterWindow)
         stopHandler.postDelayed(stopAfterWindow, DISCOVERY_WINDOW_MILLIS)
     }
