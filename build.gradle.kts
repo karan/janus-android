@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.vivere_181.janus" // ge.connect: io.github.<GitHub user>.janus ("-" isn't allowed in Android ids)
         minSdk = 24 // ge.connect: Material 3 Expressive (1.5) needs 24
         targetSdk = 37
-        versionCode = 110100
-        versionName = "1.1.0"
+        versionCode = 110101
+        versionName = "1.1.1"
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     buildFeatures {
